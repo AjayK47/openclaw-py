@@ -1,0 +1,222 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Tell hatchling where our Python package lives.
+# Our project is named "openclaw-python" but the code directory is "openclaw/".
+# Without this, hatchling looks for "openclaw_python/" and fails.
+[tool.hatch.build.targets.wheel]
+packages = ["openclaw"]
+
+# =============================================================================
+# PROJECT METADATA
+# =============================================================================
+# This is the "identity card" of our Python project. When someone runs
+# `pip install .` or `pip install openclaw-python`, pip reads THIS file to know:
+#   - What the package is called
+#   - What Python version it needs
+#   - What other libraries (dependencies) to install
+#   - What CLI commands to create
+# =============================================================================
+
+[project]
+name = "openclaw-python"
+version = "0.1.0"
+description = "OpenClaw Personal AI Assistant — Python Implementation"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+# Why Python 3.11+? We need:
+#   - asyncio.TaskGroup (3.11+) for managing concurrent tasks
+#   - tomllib (3.11+) for TOML parsing
+#   - Improved error messages and performance
+
+authors = [
+    {name = "Trugen"},
+]
+
+# =============================================================================
+# CORE DEPENDENCIES
+# =============================================================================
+# These are installed ALWAYS, regardless of which channels you use.
+# We pick each library carefully for a specific reason:
+
+dependencies = [
+    # --- Web Server ---
+    # FastAPI: Our HTTP + WebSocket server. It's the Python equivalent of Express.js.
+    # The ORIGINAL OpenClaw uses Express.js + ws library. We use FastAPI because:
+    #   1. Built-in WebSocket support (no extra library needed)
+    #   2. Automatic API documentation (Swagger UI at /docs)
+    #   3. Pydantic integration (type validation for free)
+    #   4. Async-first (perfect for handling many WS connections)
+    "fastapi>=0.115.0",
+
+    # Uvicorn: The ASGI server that actually runs FastAPI.
+    # Think of FastAPI as the application, Uvicorn as the waiter serving it.
+    "uvicorn[standard]>=0.34.0",
+
+    # --- Data Validation ---
+    # Pydantic: Validates and structures our data. Replaces Zod from TypeScript.
+    # Example: Instead of manually checking "is port a number between 1-65535?",
+    # Pydantic does it automatically from type annotations.
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+
+    # --- AI / LLM ---
+    # LiteLLM: Universal LLM API. One interface to call ANY model:
+    #   litellm.completion(model="anthropic/claude-opus-4-6", messages=[...])
+    #   litellm.completion(model="openai/gpt-4o", messages=[...])
+    #   litellm.completion(model="ollama/llama3", messages=[...])
+    # This replaces OpenClaw's custom pi-ai/pi-agent-core libraries.
+    "litellm>=1.55.0",
+
+    # Direct SDKs for when we need provider-specific features:
+    "openai>=1.60.0",
+    "anthropic>=0.43.0",
+
+    # --- CLI ---
+    # Typer: CLI framework built on Click. Creates beautiful command-line apps.
+    # `openclaw-py gateway --port 18789 --verbose` is built with Typer.
+    # The ORIGINAL uses Commander.js. Typer is its Python equivalent.
+    "typer>=0.15.0",
+
+    # Rich: Beautiful terminal output — colors, tables, progress bars, panels.
+    # Makes our CLI look professional instead of plain text.
+    "rich>=13.9.0",
+
+    # --- Async I/O ---
+    # httpx: Modern async HTTP client (replacement for requests).
+    # We need async because the gateway handles many concurrent connections.
+    "httpx>=0.28.0",
+
+    # aiofiles: Async file reading/writing.
+    # Without this, reading a large file would block ALL other requests.
+    "aiofiles>=24.1.0",
+
+    # --- Config ---
+    # JSON5: JSON with comments and trailing commas. OpenClaw configs use JSON5.
+    # Standard JSON doesn't allow comments, which is terrible for config files.
+    "json5>=0.10.0",
+
+    # PyYAML: For parsing YAML (used in SKILL.md frontmatter).
+    "pyyaml>=6.0",
+
+    # python-frontmatter: Parses YAML frontmatter from markdown files.
+    # Used for reading SKILL.md, AGENTS.md, etc.
+    "python-frontmatter>=1.1.0",
+
+    # --- Logging ---
+    # structlog: Structured logging with key-value pairs.
+    # Instead of: "Gateway started on port 18789"
+    # We get:     {"event": "gateway_started", "port": 18789, "timestamp": "..."}
+    # This makes logs searchable and parseable.
+    "structlog>=24.4.0",
+
+    # --- Scheduling ---
+    # APScheduler: Cron-like job scheduling for Python.
+    # Used for scheduled agent tasks (e.g., "check email every hour").
+    "apscheduler>=3.10.0",
+
+    # --- Token Counting ---
+    # tiktoken: OpenAI's tokenizer. Counts tokens to prevent context overflow.
+    # Essential for session compaction (Phase 2).
+    "tiktoken>=0.8.0",
+
+    # --- Utilities ---
+    "python-dotenv>=1.0.0",     # Load .env files
+    "watchfiles>=1.0.0",         # File watching for hot-reload
+]
+
+# =============================================================================
+# OPTIONAL DEPENDENCIES (Channel-specific)
+# =============================================================================
+# These are grouped so you only install what you need:
+#   pip install openclaw-python[telegram]     → just Telegram
+#   pip install openclaw-python[all]          → everything
+#
+# This keeps the base install lightweight. No point installing discord.py
+# if you only use Telegram.
+
+[project.optional-dependencies]
+telegram = [
+    "aiogram>=3.15.0",          # Telegram Bot API (async, modern)
+]
+discord = [
+    "discord-py>=2.4.0",        # Discord bot library (formerly discord.py)
+]
+slack = [
+    "slack-bolt>=1.21.0",       # Slack's official bot framework
+    "slack-sdk>=3.34.0",        # Slack API SDK
+]
+browser = [
+    "playwright>=1.49.0",       # Browser automation (same as TS version!)
+]
+docker = [
+    "docker>=7.1.0",            # Docker SDK for sandboxing
+]
+memory = [
+    "sqlite-vec>=0.1.0",        # Vector search extension for SQLite
+]
+whatsapp = [
+    "qrcode[pil]>=7.4",         # QR code generation for WhatsApp login flow
+]
+
+# Install everything at once:
+all = [
+    "openclaw-python[telegram]",
+    "openclaw-python[discord]",
+    "openclaw-python[slack]",
+    "openclaw-python[browser]",
+    "openclaw-python[docker]",
+    "openclaw-python[memory]",
+    "openclaw-python[whatsapp]",
+]
+
+# Development dependencies:
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.0",              # Linter + formatter (replaces black + isort + flake8)
+    "mypy>=1.13.0",             # Static type checker
+    "pre-commit>=4.0.0",
+]
+
+# =============================================================================
+# CLI ENTRY POINT
+# =============================================================================
+# This creates the `openclaw-py` command when the package is installed.
+# Running `openclaw-py gateway` is the same as `python -m openclaw.cli.app gateway`
+
+[project.scripts]
+openclaw-py = "openclaw.cli.app:app"
+
+# =============================================================================
+# TOOL CONFIGURATION
+# =============================================================================
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort (import sorting)
+    "UP",   # pyupgrade (modernize syntax)
+    "B",    # bugbear (common bugs)
+    "SIM",  # simplify
+    "N",    # naming conventions
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_return_any = true
+warn_unused_configs = true

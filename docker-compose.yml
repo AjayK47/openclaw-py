@@ -1,0 +1,56 @@
+# =============================================================================
+# OpenClaw Python — Docker Compose
+# =============================================================================
+# Docker Compose lets you define MULTIPLE services that work together.
+#
+# For OpenClaw, we have two services:
+#   1. gateway   — Our Python gateway (the main app)
+#   2. baileys   — Node.js WhatsApp bridge (optional sidecar)
+#
+# To start everything: docker compose up
+# To start just the gateway: docker compose up gateway
+# To start in background: docker compose up -d
+# To stop: docker compose down
+# To see logs: docker compose logs -f
+# =============================================================================
+
+services:
+  # --- Main Gateway ---
+  gateway:
+    build: .
+    ports:
+      - "18789:18789"       # Map host port to container port
+    volumes:
+      # Mount config directory so settings persist across container restarts
+      - openclaw-config:/home/openclaw/.openclaw-py
+    environment:
+      - OPENCLAW_GATEWAY_HOST=0.0.0.0
+      # Pass API keys from host .env file:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - OPENCLAW_TELEGRAM_TOKEN=${OPENCLAW_TELEGRAM_TOKEN:-}
+      - OPENCLAW_DISCORD_TOKEN=${OPENCLAW_DISCORD_TOKEN:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:18789/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # --- WhatsApp Bridge (Baileys Sidecar) ---
+  # Uncomment when Phase 4f is implemented
+  # baileys:
+  #   build: ./baileys-bridge
+  #   ports:
+  #     - "3001:3001"
+  #   volumes:
+  #     - baileys-auth:/app/auth
+  #   environment:
+  #     - PORT=3001
+  #   restart: unless-stopped
+
+# Named volumes persist data across container restarts
+volumes:
+  openclaw-config:
+  # baileys-auth:

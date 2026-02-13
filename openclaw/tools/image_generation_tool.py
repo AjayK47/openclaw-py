@@ -1,0 +1,256 @@
+"""Image generation tool — Generate images from text descriptions.
+
+Reference: image-generation.ts in reference repo tools.
+
+Supports multiple providers: OpenAI DALL-E, Stability AI, and local
+providers. The agent can request image generation and receive a URL
+or file path to the generated image.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Any, Callable, Awaitable
+
+from .base import (
+    ToolDefinition,
+    ToolResult,
+    ToolResultContent,
+    text_result,
+    error_result,
+    read_string_param,
+    read_number_param,
+)
+
+log = logging.getLogger(__name__)
+
+
+# =============================================================================
+# SCHEMA
+# =============================================================================
+
+IMAGE_GEN_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "prompt": {
+            "type": "string",
+            "description": "Detailed text description of the image to generate",
+        },
+        "size": {
+            "type": "string",
+            "description": "Image size: '256x256', '512x512', '1024x1024', '1792x1024', '1024x1792'. Default: '1024x1024'",
+            "enum": ["256x256", "512x512", "1024x1024", "1792x1024", "1024x1792"],
+        },
+        "style": {
+            "type": "string",
+            "description": "Image style: 'vivid' (hyper-real/dramatic) or 'natural' (more natural). Default: 'vivid'",
+            "enum": ["vivid", "natural"],
+        },
+        "quality": {
+            "type": "string",
+            "description": "Image quality: 'standard' or 'hd'. Default: 'standard'",
+            "enum": ["standard", "hd"],
+        },
+        "provider": {
+            "type": "string",
+            "description": "Provider to use: 'openai' (DALL-E 3), 'stability' (Stable Diffusion). Default: 'openai'",
+            "enum": ["openai", "stability"],
+        },
+        "save_path": {
+            "type": "string",
+            "description": "Optional file path to save the generated image locally",
+        },
+    },
+    "required": ["prompt"],
+}
+
+IMAGE_GEN_DESCRIPTION = (
+    "Generate an image from a text description using AI image generation. "
+    "Returns the URL of the generated image. Supports DALL-E 3 and Stability AI. "
+    "Use detailed, descriptive prompts for best results."
+)
+
+
+# =============================================================================
+# PROVIDER IMPLEMENTATIONS
+# =============================================================================
+
+ImageGenFn = Callable[
+    [str, dict[str, Any]],  # (prompt, options)
+    Awaitable[dict[str, Any]]  # {url, revised_prompt?, provider, model}
+]
+
+
+async def _openai_generate(prompt: str, options: dict[str, Any]) -> dict[str, Any]:
+    """Generate image using OpenAI DALL-E."""
+    try:
+        from openai import AsyncOpenAI
+    except ImportError:
+        raise RuntimeError("openai package required for DALL-E image generation. Install with: pip install openai")
+
+    client = AsyncOpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+
+    size = options.get("size", "1024x1024")
+    style = options.get("style", "vivid")
+    quality = options.get("quality", "standard")
+
+    response = await client.images.generate(
+        model="dall-e-3",
+        prompt=prompt,
+        size=size,
+        style=style,
+        quality=quality,
+        n=1,
+        response_format="url",
+    )
+
+    image_data = response.data[0]
+    result: dict[str, Any] = {
+        "url": image_data.url,
+        "provider": "openai",
+        "model": "dall-e-3",
+    }
+    if image_data.revised_prompt:
+        result["revised_prompt"] = image_data.revised_prompt
+    return result
+
+
+async def _stability_generate(prompt: str, options: dict[str, Any]) -> dict[str, Any]:
+    """Generate image using Stability AI."""
+    import httpx
+
+    api_key = os.environ.get("STABILITY_API_KEY")
+    if not api_key:
+        raise ValueError("STABILITY_API_KEY environment variable required")
+
+    size = options.get("size", "1024x1024")
+    width, height = (int(x) for x in size.split("x"))
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(
+            "https://api.stability.ai/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "text_prompts": [{"text": prompt, "weight": 1}],
+                "cfg_scale": 7,
+                "width": min(width, 1024),
+                "height": min(height, 1024),
+                "steps": 30,
+                "samples": 1,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    if not data.get("artifacts"):
+        raise RuntimeError("No image generated by Stability AI")
+
+    artifact = data["artifacts"][0]
+    # Save the base64 image to a temp file
+    import base64
+    import tempfile
+
+    img_bytes = base64.b64decode(artifact["base64"])
+    temp_path = os.path.join(tempfile.gettempdir(), f"openclaw_img_{int(time.time())}.png")
+    with open(temp_path, "wb") as f:
+        f.write(img_bytes)
+
+    return {
+        "url": f"file://{temp_path}",
+        "local_path": temp_path,
+        "provider": "stability",
+        "model": "sdxl-1.0",
+    }
+
+
+# =============================================================================
+# EXECUTE
+# =============================================================================
+
+async def image_gen_execute(
+    tool_call_id: str,
+    args: dict[str, Any],
+    *,
+    generate_fn: ImageGenFn | None = None,
+) -> ToolResult:
+    """Execute the 'image_generation' tool."""
+    try:
+        prompt = read_string_param(args, "prompt", required=True, label="prompt")
+    except ValueError as exc:
+        return error_result(str(exc))
+    if not prompt:
+        return error_result("prompt is required")
+
+    provider = read_string_param(args, "provider") or "openai"
+    size = read_string_param(args, "size") or "1024x1024"
+    style = read_string_param(args, "style") or "vivid"
+    quality = read_string_param(args, "quality") or "standard"
+    save_path = read_string_param(args, "save_path")
+
+    options = {"size": size, "style": style, "quality": quality, "save_path": save_path}
+
+    try:
+        if generate_fn:
+            result = await generate_fn(prompt, options)
+        elif provider == "stability":
+            result = await _stability_generate(prompt, options)
+        else:
+            result = await _openai_generate(prompt, options)
+    except Exception as exc:
+        log.error("image_generation_error", extra={"prompt": prompt[:100], "error": str(exc)})
+        return error_result(f"Image generation failed: {exc}")
+
+    # Optionally save locally
+    if save_path and result.get("url", "").startswith("http"):
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.get(result["url"])
+                resp.raise_for_status()
+                with open(save_path, "wb") as f:
+                    f.write(resp.content)
+                result["local_path"] = save_path
+        except Exception as exc:
+            log.warning("image_save_failed", extra={"path": save_path, "error": str(exc)})
+
+    # Build response
+    lines = [f"Image generated successfully."]
+    lines.append(f"Provider: {result.get('provider', provider)}")
+    lines.append(f"Model: {result.get('model', 'unknown')}")
+    if result.get("url"):
+        lines.append(f"URL: {result['url']}")
+    if result.get("local_path"):
+        lines.append(f"Saved to: {result['local_path']}")
+    if result.get("revised_prompt"):
+        lines.append(f"Revised prompt: {result['revised_prompt']}")
+
+    return text_result(
+        "\n".join(lines),
+        **{k: v for k, v in result.items() if isinstance(v, (str, int, float, bool))},
+    )
+
+
+# =============================================================================
+# TOOL FACTORY
+# =============================================================================
+
+def create_image_generation_tool(
+    generate_fn: ImageGenFn | None = None,
+) -> ToolDefinition:
+    """Create the 'image_generation' tool definition."""
+    async def _execute(tool_call_id: str, args: dict[str, Any]) -> ToolResult:
+        return await image_gen_execute(tool_call_id, args, generate_fn=generate_fn)
+
+    return ToolDefinition(
+        name="image_generation",
+        label="image_generation",
+        description=IMAGE_GEN_DESCRIPTION,
+        parameters=IMAGE_GEN_SCHEMA,
+        execute=_execute,
+    )
